@@ -1,0 +1,24 @@
+{
+  "entity": {
+    "button": {
+      "volume_up": { "default": "mdi:volume-plus" },
+      "volume_down": { "default": "mdi:volume-minus" },
+      "bass_up": { "default": "mdi:speaker-plus" },
+      "bass_down": { "default": "mdi:speaker-minus" },
+      "play_pause": { "default": "mdi:play-pause" },
+      "next_track": { "default": "mdi:skip-next" },
+      "previous_track": { "default": "mdi:skip-previous" },
+      "bluetooth_pairing": { "default": "mdi:bluetooth-connect" }
+    },
+    "select": {
+      "input": {
+        "default": "mdi:audio-input-rca",
+        "state": {
+          "bluetooth": "mdi:bluetooth-audio",
+          "aux": "mdi:audio-input-stereo-minijack",
+          "usb": "mdi:usb"
+        }
+      }
+    }
+  }
+}

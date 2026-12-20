@@ -1,0 +1,42 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "description": "Pick the speaker. It only shows up while no remote is connected to it.",
+        "data": {
+          "address": "Speaker"
+        }
+      },
+      "bluetooth_confirm": {
+        "description": "Set up {name}?"
+      }
+    },
+    "abort": {
+      "already_configured": "This speaker is already set up.",
+      "no_devices_found": "No Z407 found. Disconnect the puck remote (take out its battery) and try again."
+    }
+  },
+  "entity": {
+    "button": {
+      "volume_up": { "name": "Volume up" },
+      "volume_down": { "name": "Volume down" },
+      "bass_up": { "name": "Bass up" },
+      "bass_down": { "name": "Bass down" },
+      "play_pause": { "name": "Play/pause" },
+      "next_track": { "name": "Next track" },
+      "previous_track": { "name": "Previous track" },
+      "bluetooth_pairing": { "name": "Bluetooth pairing mode" }
+    },
+    "select": {
+      "input": {
+        "name": "Input",
+        "state": {
+          "bluetooth": "Bluetooth",
+          "aux": "AUX",
+          "usb": "USB"
+        }
+      }
+    }
+  }
+}
