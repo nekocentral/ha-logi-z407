@@ -14,7 +14,7 @@ from collections.abc import Callable
 import logging
 
 from bleak.backends.device import BLEDevice
-from bleak.exc import BleakError
+from bleak.exc import BleakCharacteristicNotFoundError, BleakError
 from bleak_retry_connector import (
     BleakClientWithServiceCache,
     establish_connection,
@@ -65,8 +65,14 @@ _INPUT_BY_RESPONSE = {
 _INPUT_BY_HANDSHAKE = {1: "bluetooth", 2: "aux", 3: "usb"}
 
 HANDSHAKE_TIMEOUT = 5.0
+CONFIRM_TIMEOUT = 2.0
 DISCONNECT_TIMEOUT = 5.0
 DEFAULT_IDLE_TIMEOUT = 30.0
+
+
+# What a dropped or flaky BLE link can raise (D-Bus and ESPHome proxies
+# included). TimeoutError is an OSError, listed for clarity.
+_LINK_ERRORS = (BleakError, TimeoutError, EOFError, OSError)
 
 
 class Z407Error(Exception):
@@ -88,6 +94,7 @@ class Z407:
         self._get_ble_device = get_ble_device
         self._idle_timeout = idle_timeout
         self._client: BleakClientWithServiceCache | None = None
+        self._connecting_client: BleakClientWithServiceCache | None = None
         self._lock = asyncio.Lock()
         self._waiting: dict[bytes, asyncio.Future[None]] = {}
         self._idle_handle: asyncio.TimerHandle | None = None
@@ -102,18 +109,49 @@ class Z407:
         return lambda: self._listeners.remove(listener)
 
     async def send(self, command: bytes) -> None:
-        """Send one command, connecting first if needed."""
+        """Send one command and wait for the speaker to confirm it.
+
+        Waiting for the confirmation also paces back-to-back commands. If an
+        already-open link turns out to be dead, reconnect and try once more.
+        """
         async with self._lock:
             self._activity_seq += 1
             self._cancel_idle_disconnect()
+            reused = self._client is not None and self._client.is_connected
             try:
-                await self._ensure_connected()
-                assert self._client is not None
-                await self._write(self._client, command)
-            except (BleakError, TimeoutError) as err:
+                try:
+                    await self._ensure_connected()
+                    await self._send_confirmed(command)
+                except _LINK_ERRORS as err:
+                    if not reused:
+                        raise
+                    _LOGGER.debug(
+                        "Open link to %s failed (%s), reconnecting", self.name, err
+                    )
+                    await self._drop_client()
+                    await self._ensure_connected()
+                    await self._send_confirmed(command)
+            except _LINK_ERRORS as err:
                 await self._drop_client()
                 raise Z407Error(f"Sending to {self.name} failed: {err}") from err
-            self._schedule_idle_disconnect()
+            finally:
+                # Also covers cancellation: an open link always gets an idle
+                # timer, so it can't lock out the puck remote indefinitely.
+                if self._client is not None:
+                    self._schedule_idle_disconnect()
+
+    async def _send_confirmed(self, command: bytes) -> None:
+        assert self._client is not None
+        # Every command 8Xyy is confirmed with CXyy.
+        confirmation = bytes((command[0] | 0x40, command[1]))
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._waiting = {confirmation: future}
+        try:
+            async with asyncio.timeout(CONFIRM_TIMEOUT):
+                await self._write(self._client, command)
+                await future
+        finally:
+            self._waiting = {}
 
     async def disconnect(self) -> None:
         """Close the BLE connection, if open."""
@@ -137,27 +175,34 @@ class Z407:
             disconnected_callback=self._on_disconnect,
             max_attempts=3,
         )
+        self._connecting_client = client
         try:
             await client.start_notify(RESPONSE_UUID, self._on_notify)
             await self._handshake(client)
-        except BaseException:
+        except BaseException as err:
+            if isinstance(err, BleakCharacteristicNotFoundError):
+                # A bad cached service table would fail every connect; drop it.
+                try:
+                    await client.clear_cache()
+                except _LINK_ERRORS as cache_err:
+                    _LOGGER.debug("Clearing cache failed: %s", cache_err)
             await self._safe_disconnect(client)
             raise
+        finally:
+            self._connecting_client = None
         self._client = client
         _LOGGER.debug("Connected to %s", self.name)
 
     async def _handshake(self, client: BleakClientWithServiceCache) -> None:
         loop = asyncio.get_running_loop()
-        self._waiting = {
-            _RESP_INIT: loop.create_future(),
-            _RESP_ACK_PREFIX: loop.create_future(),
-        }
         try:
             async with asyncio.timeout(HANDSHAKE_TIMEOUT):
+                self._waiting = {_RESP_INIT: (init := loop.create_future())}
                 await self._write(client, _HANDSHAKE_INIT)
-                await self._waiting[_RESP_INIT]
+                await init
+                self._waiting = {_RESP_ACK_PREFIX: (ack := loop.create_future())}
                 await self._write(client, _HANDSHAKE_ACK)
-                await self._waiting[_RESP_ACK_PREFIX]
+                await ack
         finally:
             self._waiting = {}
 
@@ -182,10 +227,17 @@ class Z407:
                 listener()
 
     def _on_disconnect(self, client: BleakClientWithServiceCache) -> None:
+        if client is not self._client and client is not self._connecting_client:
+            return  # a link we already dropped
+        _LOGGER.debug("%s disconnected", self.name)
         if client is self._client:
-            _LOGGER.debug("%s disconnected", self.name)
             self._client = None
             self._cancel_idle_disconnect()
+        # Fail a pending handshake step or confirmation now instead of
+        # letting it run into its timeout.
+        for future in self._waiting.values():
+            if not future.done():
+                future.set_exception(BleakError(f"{self.name} disconnected"))
 
     def _schedule_idle_disconnect(self) -> None:
         self._cancel_idle_disconnect()
