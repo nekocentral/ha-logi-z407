@@ -65,6 +65,7 @@ _INPUT_BY_RESPONSE = {
 _INPUT_BY_HANDSHAKE = {1: "bluetooth", 2: "aux", 3: "usb"}
 
 HANDSHAKE_TIMEOUT = 5.0
+DISCONNECT_TIMEOUT = 5.0
 DEFAULT_IDLE_TIMEOUT = 30.0
 
 
@@ -91,6 +92,7 @@ class Z407:
         self._waiting: dict[bytes, asyncio.Future[None]] = {}
         self._idle_handle: asyncio.TimerHandle | None = None
         self._idle_task: asyncio.Task[None] | None = None
+        self._activity_seq = 0
         self._listeners: list[Callable[[], None]] = []
         self.input: str | None = None
 
@@ -102,6 +104,8 @@ class Z407:
     async def send(self, command: bytes) -> None:
         """Send one command, connecting first if needed."""
         async with self._lock:
+            self._activity_seq += 1
+            self._cancel_idle_disconnect()
             try:
                 await self._ensure_connected()
                 assert self._client is not None
@@ -114,6 +118,7 @@ class Z407:
     async def disconnect(self) -> None:
         """Close the BLE connection, if open."""
         async with self._lock:
+            self._activity_seq += 1
             await self._drop_client()
 
     async def _ensure_connected(self) -> None:
@@ -136,7 +141,7 @@ class Z407:
             await client.start_notify(RESPONSE_UUID, self._on_notify)
             await self._handshake(client)
         except BaseException:
-            await client.disconnect()
+            await self._safe_disconnect(client)
             raise
         self._client = client
         _LOGGER.debug("Connected to %s", self.name)
@@ -184,13 +189,32 @@ class Z407:
 
     def _schedule_idle_disconnect(self) -> None:
         self._cancel_idle_disconnect()
+        seq = self._activity_seq
         loop = asyncio.get_running_loop()
-        self._idle_handle = loop.call_later(self._idle_timeout, self._idle_expired)
+        self._idle_handle = loop.call_later(
+            self._idle_timeout, self._idle_expired, seq
+        )
 
-    def _idle_expired(self) -> None:
+    def _idle_expired(self, seq: int) -> None:
         self._idle_handle = None
+        if seq != self._activity_seq:
+            return
         # Keep a reference so the task is not garbage-collected mid-run.
-        self._idle_task = asyncio.get_running_loop().create_task(self.disconnect())
+        task = asyncio.get_running_loop().create_task(self._idle_disconnect(seq))
+        self._idle_task = task
+        task.add_done_callback(self._on_idle_task_done)
+
+    async def _idle_disconnect(self, seq: int) -> None:
+        async with self._lock:
+            if seq != self._activity_seq:
+                return
+            await self._drop_client()
+
+    def _on_idle_task_done(self, task: asyncio.Task[None]) -> None:
+        if self._idle_task is task:
+            self._idle_task = None
+        if not task.cancelled() and (err := task.exception()) is not None:
+            _LOGGER.debug("Idle disconnect from %s failed: %s", self.name, err)
 
     def _cancel_idle_disconnect(self) -> None:
         if self._idle_handle is not None:
@@ -201,7 +225,11 @@ class Z407:
         self._cancel_idle_disconnect()
         client, self._client = self._client, None
         if client is not None:
-            try:
+            await self._safe_disconnect(client)
+
+    async def _safe_disconnect(self, client: BleakClientWithServiceCache) -> None:
+        try:
+            async with asyncio.timeout(DISCONNECT_TIMEOUT):
                 await client.disconnect()
-            except BleakError as err:
-                _LOGGER.debug("Disconnect from %s failed: %s", self.name, err)
+        except (BleakError, TimeoutError, EOFError, OSError) as err:
+            _LOGGER.debug("Disconnect from %s failed: %s", self.name, err)
