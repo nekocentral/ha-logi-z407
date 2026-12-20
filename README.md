@@ -33,6 +33,15 @@ Factory reset is left out on purpose.
 - **Input is read on every connect.** The handshake reply carries the active input (`d40001` Bluetooth, `d40002` AUX, `d40003` USB; the protocol doc gets this wrong), and switches are reported while connected. A switch made with the puck shows up the next time HA connects.
 - **One controller at a time.** While the puck is connected, HA can't reach the speaker and a press shows an error, and the other way round for 30 s after an HA command.
 
+## Credits
+
+This integration only exists because others reverse-engineered the protocol:
+
+- [freundTech](https://github.com/freundTech): the original reverse engineering in [logi-z407-reverse-engineering](https://github.com/freundTech/logi-z407-reverse-engineering), including the UUIDs and the basic command set.
+- [dansleboby](https://github.com/dansleboby) ([PR #1](https://github.com/freundTech/logi-z407-reverse-engineering/pull/1)): the handshake, command confirmations and input-switch notifications.
+- [Damocles078](https://github.com/Damocles078) ([PR #2](https://github.com/freundTech/logi-z407-reverse-engineering/pull/2)): the handshake reply carries the active input, and `cf0b` means "ready".
+- [lnaranjo57](https://github.com/lnaranjo57) ([issue #4](https://github.com/freundTech/logi-z407-reverse-engineering/issues/4)): reported the `d40002` handshake reply that trips up clients that follow the doc.
+
 ## Debug logging
 
 ```yaml
