@@ -26,6 +26,8 @@ Copy `custom_components/logi_z407` into your HA config folder (`/config/custom_c
 
 Factory reset is left out on purpose.
 
+**Mute:** there's no mute command. On AUX, **Play/pause** mutes and unmutes instead, like the puck's middle button. It's a toggle and the speaker doesn't report whether it's muted (both presses reply `c004` and the handshake doesn't change), so HA can't show a mute state.
+
 ## How it behaves
 
 - **Connects on demand.** The first command connects and does the handshake (about 1–2 s). The link stays open for 30 s after the last command, then closes so the puck remote can connect again.
