@@ -15,5 +15,5 @@
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/nekocentral/ha-logi-z407/issues",
   "requirements": [],
-  "version": "0.1.1"
+  "version": "0.1.2"
 }
